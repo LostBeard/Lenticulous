@@ -19,9 +19,9 @@
 		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.12" />
 		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.12" PrivateAssets="all" />
 		<PackageReference Include="SpawnDev.SpawnJS.Blazor" Version="3.0.4" />
-		<!-- QR encoder/decoder (CPU path only here: the matrix is drawn as an SVG, frames are decoded on the CPU). -->
-		<!-- LOCAL feed version (QR decoder fixes, not on nuget.org): never push this to nuget.org. -->
-		<PackageReference Include="SpawnDev.ILGPU" Version="5.3.8-local.2" />
+		<!-- QR encoder/decoder: the matrix is drawn as an SVG; camera frames are decoded on the GPU straight from the video
+		     element (5.4.63: QRCode.DecodeAsync from a browser image source, no frame through .NET). -->
+		<PackageReference Include="SpawnDev.ILGPU" Version="5.4.63" />
 
 		<!-- Reachy Mini client + signalling. LOCAL feed version (Data's unreleased camera chain); never push this to nuget.org. -->
 		<PackageReference Include="SpawnDev.Reachy" Version="0.1.0-local.15" />

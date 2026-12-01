@@ -1,3 +1,7 @@
+using ILGPU;
+using ILGPU.Runtime;
+using SpawnDev.ILGPU;
+using SpawnDev.ILGPU.Rendering;
 using SpawnDev.Reachy;
 using SpawnDev.RTC;
 using SpawnDev.SpawnJS;
@@ -107,7 +111,6 @@ public sealed class RobotService : IAsyncDisposable
         return $"element {_video.VideoWidth}x{_video.VideoHeight}, paused {_video.Paused}, ready {_video.ReadyState}; {settings}";
     }
 
-    HTMLCanvasElement? _grab;
     HTMLCanvasElement? _probeCanvas;
 
     /// <summary>Width and height of the frames <see cref="CaptureAveragedAsync"/> returns.</summary>
@@ -197,31 +200,35 @@ public sealed class RobotService : IAsyncDisposable
     /// Try to read a display ID code (QR) from the current camera picture.
     /// </summary>
     /// <remarks>
-    /// KNOWN COPY, flagged for TJ: SpawnDev.ILGPU's QR decoder takes a managed RGBA byte[], so the frame (downscaled to
-    /// <paramref name="maxWidth"/> by the browser first) crosses into .NET once per attempt. It runs only while searching
-    /// for a display, never in the scan loop. The right fix is a library overload that decodes from a JS typed array or a
-    /// GPU buffer (Rule 2), not a caller workaround.
+    /// The frame goes from the video element straight to the GPU (SpawnDev.ILGPU 5.4.63 <c>QRCode.DecodeAsync</c> from a
+    /// browser image source; on WebGPU: video -> texture -> buffer -> binarize, all on the GPU) at the camera's own
+    /// resolution. It never enters .NET: until 5.4.63 the decoder took a managed RGBA byte[], so every attempt drew the frame
+    /// on a canvas and copied it out with getImageData. The accelerator and the copier (its staging texture) are made on
+    /// the first attempt and reused.
     /// </remarks>
-    public QrAttempt TryDecodeQr(int maxWidth = 1280)
+    public async Task<QrAttempt> TryDecodeQrAsync()
     {
         if (_video == null || _video.VideoWidth == 0) return new QrAttempt(null, 0, 0, 0);
-        var w = Math.Min(maxWidth, _video.VideoWidth);
-        var h = _video.VideoHeight * w / _video.VideoWidth;
-        if (_grab == null)
-        {
-            using var document = _js.Get<Document>("document");
-            _grab = document.CreateElement<HTMLCanvasElement>("canvas");
-        }
-        if (_grab.Width != w) _grab.Width = w;
-        if (_grab.Height != h) _grab.Height = h;
-        using var ctx = _grab.Get2DContext(new CanvasRenderingContext2DSettings { WillReadFrequently = true });
-        ctx.DrawImage(_video, 0, 0, w, h);
-        using var image = ctx.GetImageData(0, 0, w, h);
-        using var data = image.Data;
-        var rgba = data.ToArray();
+        int w = _video.VideoWidth, h = _video.VideoHeight;
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var text = SpawnDev.ILGPU.QR.QRCode.Decode(rgba, w, h);
+        var accelerator = await QrAcceleratorAsync();
+        var text = await SpawnDev.ILGPU.QR.QRCode.DecodeAsync(accelerator, _video, w, h, _qrCopier);
         return new QrAttempt(text, w, h, sw.Elapsed.TotalMilliseconds);
+    }
+
+    Context? _qrContext;
+    Accelerator? _qrAccelerator;
+    IExternalImageCopier? _qrCopier;
+
+    /// <summary>The browser's best accelerator (WebGPU, else WebGL, else Wasm) and a frame copier, made once.</summary>
+    async Task<Accelerator> QrAcceleratorAsync()
+    {
+        if (_qrAccelerator != null) return _qrAccelerator;
+        _qrContext = await Context.CreateAsync(builder => builder.AllAcceleratorsAsync());
+        _qrAccelerator = await _qrContext.CreatePreferredAcceleratorAsync();
+        _qrCopier = ExternalImageCopier.Create(_qrAccelerator);
+        Say($"QR decoder on {_qrAccelerator.AcceleratorType} ({_qrAccelerator.Name})");
+        return _qrAccelerator;
     }
 
     public record QrAttempt(string? Text, int Width, int Height, double DecodeMs);
@@ -273,8 +280,6 @@ public sealed class RobotService : IAsyncDisposable
         }
         _meter?.Dispose();
         _meter = null;
-        _grab?.Dispose();
-        _grab = null;
         _probeCanvas?.Dispose();
         _probeCanvas = null;
         _track = null;
@@ -363,5 +368,11 @@ public sealed class RobotService : IAsyncDisposable
         await DisconnectVideoAsync();
         _client?.Dispose();
         _client = null;
+        _qrCopier?.Dispose();
+        _qrCopier = null;
+        _qrAccelerator?.Dispose();
+        _qrAccelerator = null;
+        _qrContext?.Dispose();
+        _qrContext = null;
     }
 }
